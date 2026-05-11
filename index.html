@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pro FlipBook PDF Viewer</title>
+    <!-- Tailwind CSS for modern styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap">
+    <!-- PDF.js library -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- Page Flip library -->
+    <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.min.js"></script>
+    <!-- Lucide Icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #F8F9FA;
+            overflow: hidden;
+        }
+        
+        /* Book Viewing Area */
+        #viewport {
+            width: 100%;
+            height: 100%;
+            overflow: auto;
+            display: flex;
+            justify-content: center;
+            align-items: center; /* Center vertically to prevent overlapping header */
+            padding: 20px;
+            scroll-behavior: smooth;
+        }
+
+        #flipbook-wrapper {
+            transform-origin: center center;
+            transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            flex-shrink: 0;
+            /* Dimensions of 2 pages (600x2) x 848 */
+            width: 1200px;
+            height: 848px;
+        }
+
+        #flipbook {
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+            background: white;
+        }
+
+        .page {
+            background-color: white;
+            overflow: hidden;
+            border: 1px solid #f0f0f0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        canvas {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        /* Custom Scrollbar */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f1f1;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #d1d5db;
+            border-radius: 4px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #9ca3af;
+        }
+        
+        #loader {
+            display: flex;
+            position: fixed;
+            inset: 0;
+            background: white;
+            z-index: 1000;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .spinner {
+            width: 40px;
+            height: 40px;
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #3B82F6;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        @media print {
+            .no-print { display: none !important; }
+            #viewport, header, aside, .pagination, .floating-pagination { display: none !important; }
+            #print-area { 
+                display: block !important; 
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 100%;
+            }
+            .print-page {
+                width: 100%;
+                page-break-after: always;
+                display: block;
+            }
+        }
+
+        #print-area {
+            display: none;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col">
+
+    <!-- DRUCKBEREICH -->
+    <div id="print-area"></div>
+
+    <!-- LOADING OVERLAY -->
+    <div id="loader">
+        <div class="spinner mb-4"></div>
+        <p class="text-gray-500 font-medium tracking-wide">Bereite Ihr Buch vor...</p>
+    </div>
+
+    <!-- TOP NAVIGATION BAR -->
+    <header class="h-16 border-b border-gray-100 bg-white/90 backdrop-blur-md flex items-center justify-between px-6 z-50 no-print flex-shrink-0 shadow-sm">
+        <div class="flex items-center gap-3">
+            <div class="w-9 h-9 bg-gradient-to-tr from-blue-600 to-indigo-600 rounded-xl flex items-center justify-center shadow-md shadow-blue-100">
+                <i data-lucide="book-open" class="text-white w-5 h-5"></i>
+            </div>
+            <div>
+                <h1 class="font-bold text-gray-900 leading-none">Pro FlipBook</h1>
+                <span class="text-[10px] text-gray-400 font-bold uppercase tracking-widest">Premium Viewer</span>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-3">
+            <div class="bg-gray-100 rounded-full flex items-center p-1 shadow-inner border border-gray-200/50">
+                <button onclick="zoomStep(-0.1)" class="p-2 hover:bg-white hover:shadow-md rounded-full transition-all text-gray-600 active:scale-95" title="Verkleinern">
+                    <i data-lucide="minus" class="w-4 h-4"></i>
+                </button>
+                
+                <button onclick="autoFit()" class="px-3 py-1 hover:bg-white hover:shadow-sm rounded-full transition-all text-gray-700 flex flex-col items-center group" title="An Bildschirm anpassen">
+                    <span id="zoom-level" class="text-xs font-bold">100%</span>
+                    <span class="text-[8px] uppercase font-black tracking-tighter text-blue-500 opacity-0 group-hover:opacity-100 transition-opacity">Fit</span>
+                </button>
+
+                <button onclick="zoomStep(0.1)" class="p-2 hover:bg-white hover:shadow-md rounded-full transition-all text-gray-600 active:scale-95" title="Vergrößern">
+                    <i data-lucide="plus" class="w-4 h-4"></i>
+                </button>
+            </div>
+
+            <div class="h-6 w-px bg-gray-200 mx-1"></div>
+
+            <button id="btn-download" onclick="downloadPDF()" class="flex items-center gap-2 px-5 py-2.5 bg-gray-900 text-white rounded-full text-sm font-semibold hover:bg-black transition-all shadow-lg shadow-gray-200 active:scale-95">
+                <i data-lucide="download" class="w-4 h-4"></i>
+                <span>Download PDF</span>
+            </button>
+            
+            <button onclick="toggleFullscreen()" id="fullscreen-btn" class="p-2.5 border border-gray-200 rounded-full hover:bg-gray-50 transition-all text-gray-600 active:bg-gray-100" title="Vollbild">
+                <i data-lucide="maximize" class="w-5 h-5"></i>
+            </button>
+            
+            <button onclick="toggleThumbnails()" id="thumbnail-btn" class="p-2.5 border border-gray-200 rounded-full hover:bg-gray-50 transition-all text-gray-600 active:bg-gray-100" title="Miniaturansichten">
+                <i data-lucide="layout-grid" class="w-5 h-5"></i>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-grow flex relative overflow-hidden bg-[#F0F2F5]">
+        
+        <!-- THUMBNAIL PANEL -->
+        <aside id="thumbnail-panel" class="hidden w-72 border-r border-gray-200 bg-white no-print z-40 overflow-y-auto custom-scrollbar shadow-2xl">
+            <div class="p-6">
+                <div class="flex items-center justify-between mb-8">
+                    <h2 class="text-xs font-black uppercase tracking-[0.2em] text-gray-400">Archiv</h2>
+                    <button onclick="toggleThumbnails()" class="text-gray-400 hover:text-gray-600"><i data-lucide="x" class="w-4 h-4"></i></button>
+                </div>
+                <div id="thumbnails-container" class="grid grid-cols-2 gap-4">
+                    <!-- Thumbnails -->
+                </div>
+            </div>
+        </aside>
+
+        <!-- BOOK AREA -->
+        <div id="viewport" class="custom-scrollbar">
+            <div id="flipbook-wrapper">
+                <div id="flipbook">
+                    <!-- PDF pages -->
+                </div>
+            </div>
+        </div>
+
+        <!-- FLOATING PAGINATION -->
+        <div class="absolute bottom-10 left-1/2 -translate-x-1/2 flex items-center gap-6 no-print bg-white/80 backdrop-blur-xl shadow-[0_20px_50px_rgba(0,0,0,0.15)] border border-white/50 px-8 py-4 rounded-full z-50">
+            <button id="btn-prev" class="p-2 hover:bg-blue-50 rounded-full transition-all text-blue-600 disabled:opacity-20 disabled:text-gray-400 active:scale-90">
+                <i data-lucide="arrow-left-circle" class="w-7 h-7"></i>
+            </button>
+            
+            <div class="flex flex-col items-center">
+                <div class="flex items-center gap-2 font-black tracking-tighter text-xl">
+                    <span id="page-current" class="text-gray-900">1</span>
+                    <span class="text-gray-300">/</span>
+                    <span id="page-total" class="text-gray-400">0</span>
+                </div>
+                <span class="text-[9px] uppercase font-bold text-gray-400 tracking-widest mt-1">Seitenansicht</span>
+            </div>
+
+            <button id="btn-next" class="p-2 hover:bg-blue-50 rounded-full transition-all text-blue-600 disabled:opacity-20 disabled:text-gray-400 active:scale-90">
+                <i data-lucide="arrow-right-circle" class="w-7 h-7"></i>
+            </button>
+        </div>
+    </main>
+
+    <script>
+        /**
+         * PDF KONFIGURATION
+         * Du kannst hier eine oder mehrere URLs einfügen.
+         * Die App lädt jetzt AUTOMATISCH ALLE SEITEN jedes PDFs.
+         */
+        const PDF_URLS = [
+            'https://acoustix-guitar.github.io/pdf-download/blog/Blues-Book.pdf'
+        ];
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        let pageFlip = null;
+        let currentScale = 1.0;
+        let isThumbnailsOpen = false;
+        let allPages = []; // Speicher für alle gerenderten Seiten-Objekte
+
+        async function init() {
+            lucide.createIcons();
+            
+            const flipbookElement = document.getElementById('flipbook');
+            const thumbContainer = document.getElementById('thumbnails-container');
+            const totalPagesSpan = document.getElementById('page-total');
+            
+            try {
+                // Lade alle PDFs und extrahiere alle Seiten
+                for (let j = 0; j < PDF_URLS.length; j++) {
+                    const url = PDF_URLS[j];
+                    try {
+                        // PDF.js getDocument can sometimes fail due to CORS if the URL is direct
+                        // Fetching as arrayBuffer often bypasses some simple restrictions or provides better debug info
+                        const response = await fetch(url);
+                        if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                        const data = await response.arrayBuffer();
+                        
+                        const pdf = await pdfjsLib.getDocument({data}).promise;
+                        const numPages = pdf.numPages;
+                        
+                        for (let i = 1; i <= numPages; i++) {
+                            const page = await pdf.getPage(i);
+                            allPages.push({ page, url, pageNum: i });
+                        }
+                    } catch (err) { 
+                        console.error("Detaillierter Fehler beim Laden des PDFs:", url, err);
+                        // Fallback: try raw URL if fetch failed or was blocked
+                        try {
+                            const pdf = await pdfjsLib.getDocument({url, withCredentials: false}).promise;
+                            const numPages = pdf.numPages;
+                            for (let i = 1; i <= numPages; i++) {
+                                const page = await pdf.getPage(i);
+                                allPages.push({ page, url, pageNum: i });
+                            }
+                        } catch (err2) {
+                            console.warn("Auch der direkte Zugriff schlug fehl:", url, err2);
+                        }
+                    }
+                }
+
+                if (allPages.length === 0) {
+                    document.getElementById('loader').innerHTML = `
+                        <div class="bg-red-50 p-6 rounded-2xl border border-red-100 text-center max-w-md">
+                            <i data-lucide="alert-circle" class="w-12 h-12 text-red-500 mx-auto mb-4"></i>
+                            <h3 class="text-red-800 font-bold mb-2">Ladefehler</h3>
+                            <p class="text-red-600 text-sm mb-4">Die PDF-Dateien konnten nicht geladen werden. Dies liegt meist an CORS-Beschränkungen der Quelldatei.</p>
+                            <button onclick="location.reload()" class="px-4 py-2 bg-red-600 text-white rounded-lg text-sm font-bold">Erneut versuchen</button>
+                        </div>
+                    `;
+                    lucide.createIcons();
+                    return;
+                }
+
+                totalPagesSpan.innerText = allPages.length;
+
+                // Render Prozess
+                for (let i = 0; i < allPages.length; i++) {
+                    const { page } = allPages[i];
+                    
+                    // Flipbook Page
+                    const pageDiv = document.createElement('div');
+                    pageDiv.className = 'page';
+                    const canvas = document.createElement('canvas');
+                    pageDiv.appendChild(canvas);
+                    flipbookElement.appendChild(pageDiv);
+
+                    // Thumbnail
+                    const thumbDiv = document.createElement('div');
+                    thumbDiv.className = 'group relative cursor-pointer rounded-lg overflow-hidden border-2 border-transparent hover:border-blue-500 transition-all shadow-sm';
+                    thumbDiv.onclick = () => { pageFlip.turnToPage(i); if(window.innerWidth < 1024) toggleThumbnails(); };
+                    const thumbCanvas = document.createElement('canvas');
+                    thumbDiv.innerHTML = `<div class="absolute inset-0 bg-blue-600/10 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-[10px] font-bold text-blue-700 uppercase">Seite ${i+1}</div>`;
+                    thumbDiv.prepend(thumbCanvas);
+                    thumbContainer.appendChild(thumbDiv);
+
+                    // Render (Hohe Qualität für Flipbook, niedrig für Thumb)
+                    await renderPage(page, canvas, 2.0); 
+                    await renderPage(page, thumbCanvas, 0.4); 
+                }
+
+                // Buch-Dimensionen basierend auf A4 (1.414)
+                const pageWidth = 600; 
+                const pageHeight = pageWidth * 1.414;
+
+                pageFlip = new St.PageFlip(flipbookElement, {
+                    width: pageWidth,
+                    height: pageHeight,
+                    size: "fixed",
+                    minWidth: 300,
+                    maxWidth: 1500,
+                    minHeight: 424,
+                    maxHeight: 2121,
+                    showCover: false, 
+                    useMouseEvents: true,
+                    flippingTime: 1200, // Noch sanftere Animation
+                    drawShadow: true,
+                    maxShadowOpacity: 0.4, // Deutlichere Schatten für mehr Tiefe
+                    mobileScrollSupport: false,
+                    clickEventForward: false,
+                    usePortrait: false, 
+                    startPage: 0
+                });
+
+                pageFlip.loadFromHTML(document.querySelectorAll('.page'));
+
+                // AUTO-FIT BEIM START
+                setTimeout(() => {
+                    autoFit();
+                }, 300);
+
+                pageFlip.on('flip', (e) => {
+                    const pageNum = e.data + 1;
+                    const total = allPages.length;
+                    if (pageNum < total && pageNum % 2 !== 0) {
+                        document.getElementById('page-current').innerText = `${pageNum} - ${pageNum + 1}`;
+                    } else {
+                        document.getElementById('page-current').innerText = pageNum;
+                    }
+                    updateNavButtons(e.data, total);
+                });
+
+                document.getElementById('btn-prev').onclick = () => pageFlip.flipPrev();
+                document.getElementById('btn-next').onclick = () => pageFlip.flipNext();
+
+                updateNavButtons(0, allPages.length);
+                
+                document.getElementById('loader').style.opacity = '0';
+                setTimeout(() => document.getElementById('loader').style.display = 'none', 500);
+
+            } catch (error) {
+                console.error(error);
+                alert("Kritischer Fehler beim Starten.");
+            }
+        }
+
+        async function renderPage(page, canvas, renderScale) {
+            const viewport = page.getViewport({ scale: renderScale });
+            const context = canvas.getContext('2d');
+            canvas.height = viewport.height;
+            canvas.width = viewport.width;
+            await page.render({ canvasContext: context, viewport: viewport }).promise;
+        }
+
+        function updateNavButtons(current, total) {
+            document.getElementById('btn-prev').disabled = current === 0;
+            document.getElementById('btn-next').disabled = current >= total - 2;
+        }
+
+        /**
+         * SOFORTIGER DOWNLOAD (Erzwingt Download via Blob)
+         */
+        async function downloadPDF() {
+            if (allPages.length === 0) return;
+            
+            const currentPageIndex = pageFlip.getCurrentPageIndex();
+            const currentPDF = allPages[currentPageIndex];
+            
+            if (currentPDF && currentPDF.url) {
+                const btn = document.getElementById('btn-download');
+                const originalContent = btn.innerHTML;
+                
+                try {
+                    btn.innerHTML = '<i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i><span>Lädt...</span>';
+                    lucide.createIcons();
+
+                    const response = await fetch(currentPDF.url);
+                    if (!response.ok) throw new Error("Download fehlgeschlagen");
+                    
+                    const blob = await response.blob();
+                    const url = window.URL.createObjectURL(blob);
+                    
+                    const a = document.createElement('a');
+                    a.style.display = 'none';
+                    a.href = url;
+                    // Extrahiere Dateiname aus URL oder nutze Standard
+                    const filename = currentPDF.url.split('/').pop().split('?')[0] || 'dokument.pdf';
+                    a.download = filename;
+                    
+                    document.body.appendChild(a);
+                    a.click();
+                    
+                    window.URL.revokeObjectURL(url);
+                    document.body.removeChild(a);
+                } catch (err) {
+                    console.error("Download Error:", err);
+                    // Fallback: Öffnen in neuem Tab
+                    window.open(currentPDF.url, '_blank');
+                } finally {
+                    btn.innerHTML = originalContent;
+                    lucide.createIcons();
+                }
+            }
+        }
+
+        /**
+         * HOCHAUFLÖSENDE DRUCKFUNKTION (Als Fallback behalten oder für Print-Button nutzen falls gewünscht)
+         */
+        async function printHighRes() {
+            const loader = document.getElementById('loader');
+            const statusText = loader.querySelector('p');
+            
+            loader.style.display = 'flex';
+            loader.style.opacity = '1';
+            statusText.innerText = "Bereite hochauflösenden Druck vor...";
+
+            const printArea = document.getElementById('print-area');
+            printArea.innerHTML = '';
+
+            try {
+                // Alle Seiten in hoher Qualität rendern (3.0 scale = 300% DPI)
+                for (let i = 0; i < allPages.length; i++) {
+                    statusText.innerText = `Rendere Seite ${i+1} von ${allPages.length}...`;
+                    const { page } = allPages[i];
+                    const canvas = document.createElement('canvas');
+                    canvas.className = 'print-page';
+                    printArea.appendChild(canvas);
+                    await renderPage(page, canvas, 3.0); 
+                }
+
+                loader.style.opacity = '0';
+                setTimeout(() => {
+                    loader.style.display = 'none';
+                    window.print();
+                }, 500);
+
+            } catch (err) {
+                console.error("Druckfehler:", err);
+                alert("Fehler beim Vorbereiten des Drucks.");
+                loader.style.display = 'none';
+            }
+        }
+
+        /**
+         * ZOOM & AUTO-FIT LOGIK
+         */
+        function autoFit() {
+            const viewport = document.getElementById('viewport');
+            const vWidth = viewport.clientWidth - 60;
+            const vHeight = viewport.clientHeight - 60;
+            
+            const bookWidth = 1200;
+            const bookHeight = 848;
+            
+            const scaleX = vWidth / bookWidth;
+            const scaleY = vHeight / bookHeight;
+            
+            currentScale = Math.min(scaleX, scaleY);
+            if (currentScale > 1.2) currentScale = 1.2;
+            
+            updateZoomDisplay();
+        }
+
+        function zoomStep(delta) {
+            currentScale = Math.min(2.5, Math.max(0.2, currentScale + delta));
+            updateZoomDisplay();
+        }
+
+        function updateZoomDisplay() {
+            const wrapper = document.getElementById('flipbook-wrapper');
+            wrapper.style.transform = `scale(${currentScale})`;
+            document.getElementById('zoom-level').innerText = Math.round(currentScale * 100) + '%';
+            
+            const viewport = document.getElementById('viewport');
+            if (currentScale < 0.5) {
+                viewport.style.alignItems = 'center';
+            } else {
+                viewport.style.alignItems = 'flex-start';
+                if (848 * currentScale < viewport.clientHeight) {
+                    viewport.style.alignItems = 'center';
+                }
+            }
+        }
+
+        function toggleThumbnails() {
+            const panel = document.getElementById('thumbnail-panel');
+            const btn = document.getElementById('thumbnail-btn');
+            isThumbnailsOpen = !isThumbnailsOpen;
+            
+            if (isThumbnailsOpen) {
+                panel.classList.remove('hidden');
+                btn.classList.add('bg-blue-50', 'border-blue-200', 'text-blue-600');
+            } else {
+                panel.classList.add('hidden');
+                btn.classList.remove('bg-blue-50', 'border-blue-200', 'text-blue-600');
+            }
+            setTimeout(autoFit, 100);
+        }
+
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen();
+            } else {
+                document.exitFullscreen();
+            }
+        }
+
+        window.addEventListener('resize', () => {
+            if (pageFlip) autoFit();
+        });
+
+        document.addEventListener('fullscreenchange', () => {
+            const btn = document.getElementById('fullscreen-btn');
+            const icon = btn.querySelector('i');
+            if (document.fullscreenElement) {
+                icon.setAttribute('data-lucide', 'minimize');
+            } else {
+                icon.setAttribute('data-lucide', 'maximize');
+            }
+            lucide.createIcons();
+        });
+
+        window.onload = init;
+    </script>
+</body>
+</html>
